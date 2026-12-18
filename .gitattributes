@@ -1,0 +1,3 @@
+# Keep the frozen rule bytes identical on every checkout.
+skills/b2b-website-audit/references/rubric-v0.4.json text eol=lf
+skills/b2b-website-audit/references/scope-template.json text eol=lf

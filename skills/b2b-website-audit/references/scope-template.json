@@ -1,0 +1,44 @@
+{
+  "scope_version": "customer-site-baseline-YYYYMMDD",
+  "company_name": "填写客户确认的公司名称",
+  "target": "https://example.invalid/",
+  "markets": [],
+  "goals": [],
+  "pages": {
+    "BH": "https://example.invalid/",
+    "B1": "https://example.invalid/REPLACE-WITH-REAL-PRODUCT-URL"
+  },
+  "product_fields": {
+    "B1": ["产品适用字段1","产品适用字段2","产品适用字段3","产品适用字段4","产品适用字段5","产品适用字段6"]
+  },
+  "unresolved_products": {},
+  "missing_page_roles": [],
+  "reference": {},
+  "allowed_asset_hosts": [],
+  "robots": "https://example.invalid/robots.txt",
+  "sitemap": "https://example.invalid/sitemap.xml",
+  "bots": ["OAI-SearchBot","PerplexityBot"],
+  "semantic_anchors": {
+    "BH": "企业成立年份或主营业务",
+    "B1": "本产品关键技术事实"
+  },
+  "performance": {
+    "pages": ["BH","B1"],
+    "repetitions": 3,
+    "form_factor": "mobile",
+    "lighthouse": "13.8.0",
+    "viewport": "412x823",
+    "throttling": "simulate",
+    "rtt_ms": 150,
+    "throughput_kbps": 1638.4,
+    "cpu_slowdown": 4,
+    "cold_start": true
+  },
+  "groups": {
+    "company_fields": ["公司名","地址","成立年","主营产品","制造设备","认证声明","联系方式"],
+    "contacts": [],
+    "company_facts": ["BH:英文名称","BH:制造经验年数","BH:出口国家数"],
+    "certificate": ["编号","有效期","主体","适用范围"],
+    "inquiry_delivery": ["B1:受控送达"]
+  }
+}

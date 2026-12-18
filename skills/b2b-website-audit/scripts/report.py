@@ -1,0 +1,179 @@
+"""Single-file HTML report from sealed V0.4 observations; no model calls."""
+import argparse
+from html import escape
+from pathlib import Path
+from statistics import median
+from urllib.parse import urlsplit
+import audit_engine as engine
+
+
+def text(x):
+    return escape(str(x if x is not None else ""))
+
+
+def safe_link(label, url):
+    p=urlsplit(url)
+    if p.scheme not in ("http","https") or not p.hostname or p.username or p.password:
+        return text(label)
+    return f'<a href="{escape(url,quote=True)}" rel="noopener noreferrer">{text(label)}</a>'
+
+
+def num(v):
+    return "待测" if v is None else f"{v:.2f}".rstrip("0").rstrip(".")
+
+
+def pct(v):
+    return "待测" if v is None else f"{v:.1f}"
+
+
+def table(headers,rows,cls=""):
+    return f'<div class="scroll"><table class="{cls}"><thead><tr>'+"".join(f"<th>{text(h)}</th>" for h in headers)+"</tr></thead><tbody>"+"".join(
+        "<tr>"+"".join(f"<td>{v}</td>" for v in row)+"</tr>" for row in rows)+"</tbody></table></div>"
+
+
+def tag(state):
+    states={"pass":("满足","good"),"fail":("未满足","bad"),"unknown":("未测",""),"na":("不适用",""),"measured":("已测","good")}
+    label,css=states[state];return f'<span class="tag {css}">{label}</span>'
+
+
+def bar(value):
+    v=value or 0
+    return f'<span class="bar {"low" if v<50 else ""}"><i style="width:{v:.3f}%"></i></span>'
+
+
+def url_for(unit):
+    code=unit.split("|")[0].split(":")[0]
+    return engine.SCOPE["pages"].get(code) or engine.SCOPE.get("reference",{}).get(code)
+
+
+def evidence_unit(unit,row,rule_id):
+    url=url_for(unit)
+    label=safe_link(unit,url) if url else text(unit)
+    # Share only explicitly reviewed public summaries and numeric observations.
+    note=row.get("public_note","")
+    if not note and engine.RULES[rule_id]["method"] in ("auto","ratio"):
+        note=str(row.get("note",""))[:240]
+    if isinstance(row.get("value"),(int,float)):
+        note=f"实测数值 {row['value']:.6g}。" + note
+    if not note:
+        note="可查阅本轮本地证据；" if row["state"] in ("pass","fail","measured") else "本项缺少可核查数据。"
+    return (label,tag(row["state"]),text(note),text(" · ".join(Path(p).name for p in row.get("evidence",[]))))
+
+
+def load_commentary(path):
+    if not path:return {}
+    d=engine.read(path)
+    for key in d.get("rules",{}):
+        if key not in engine.RULES:raise ValueError("Unknown commentary rule "+key)
+    return d
+
+
+def render(scope_path,obs_path,evidence,output,commentary_path=None,previous_path=None):
+    engine.configure(scope_path);scope=engine.SCOPE
+    obs=engine.read(obs_path)
+    engine.verify_evidence(obs,evidence)
+    score=engine.score(obs)
+    commentary=load_commentary(commentary_path)
+    name=scope.get("company_name") or commentary.get("company_name") or urlsplit(scope["target"]).hostname
+    company=text(name)
+    run=text(obs["run_id"])
+    target=safe_link(scope["target"],scope["target"])
+    summary=text(commentary.get("overview") or "按固定规则、公开样本和可核查证据完成本轮质量评估。未测项目在报告中单列。")
+    total=score["normalized"]
+    measured=score["tested_weight"]
+    applicable=100-score["na_weight"]
+    unknown=applicable-measured
+    score_text=pct(total)
+    cards=[];sections=[];nav=[("overview","总分"),("scope","评估范围")]
+    for i,(dimension,d) in enumerate(score["dimensions"].items(),1):
+        slug=f"dim-{i}";nav.append((slug,dimension))
+        cards.append(f'<a class="card" href="#{slug}"><div class="card-top"><span>{text(dimension)}</span><span>{d["weight"]}%</span></div><div class="number">{pct(d["normalized"])}<span> /100</span></div>{bar(d["normalized"])}<small>实得 {num(d["points"])}/{num(d["tested_weight"])} 分 · 待测 {num(d["weight"]-d["tested_weight"]-d["na_weight"])} 分</small></a>')
+        rules=[];deep=[]
+        for r in d["rules"]:
+            rid=r["id"];conf=engine.RULES[rid];review=commentary.get("rules",{}).get(rid,{})
+            actual=f'{r["passed"]}/{r["eligible"]}' if r["measured"] else "未测" if r["na_weight"]==0 else "不适用"
+            awarded=num(r["points"]) if r["measured"] else "—"
+            hint=review.get("diagnosis") or (f"{r['passed']}/{r['eligible']} 可测样本通过。" if r["measured"] else "待取得可核查证据。")
+            rules.append((f'<b>{rid} {text(r["name"])}</b><small>{text(conf["pass"])}</small>',text(actual),
+                          f"<b>{awarded}</b>/{num(r['weight'])}",f'{num(r["tested_weight"])} 分',text(hint)))
+            units=obs["checks"][rid]
+            rows=[evidence_unit(uid,row,rid) for uid,row in units.items()]
+            target_text=review.get("acceptance") or conf["pass"]
+            action=review.get("action")
+            more=f'<p><b>验收目标</b>　{text(target_text)}</p>'
+            if action:more=f'<p><b>建议动作</b>　{text(action)}</p>'+more
+            deep.append(f'<details><summary>{rid} {text(r["name"])} · 证据与复测条件</summary>'+
+                        (table(["采样对象","判定","实测摘要","本地证据编号"],rows) if rows else '<p class="muted">本规则当前无适用对象。</p>')+more+"</details>")
+        extra=""
+        if dimension=="产品与采购信息":
+            matrix=[]
+            for code,fields in scope["product_fields"].items():
+                items=obs["checks"]["P01"]
+                states=[items[code+"|"+field]["state"] for field in fields]
+                n_pass=states.count("pass")
+                n_conflict=sum(bool(items[code+"|"+field].get("conflict")) for field in fields)
+                missing="、".join(field for field in fields if items[code+"|"+field]["state"]=="fail")
+                ident=safe_link(code,scope["pages"][code]) if code in scope["pages"] else text(code+" 待补样本")
+                matrix.append((ident,f"{n_pass}/{len(fields)}",str(n_conflict),text(missing or "—")))
+            extra="<h3>产品规格覆盖与冲突</h3>"+table(["产品样本","通过字段","已知冲突数","未满足字段"],matrix)
+        elif dimension=="技术与性能":
+            metrics=[]
+            for code in scope["performance"]["pages"]:
+                vals=[]
+                for key,divisor in [("T02",1000),("T03",1),("T04",1)]:
+                    v=[x.get("value") for u,x in obs["checks"][key].items() if u.startswith(code+"|") and isinstance(x.get("value"),(int,float))]
+                    vals.append(f"{median(v)/divisor:.4g}" if len(v)==3 else "未完成三轮")
+                metrics.append((safe_link(code,scope["pages"][code]),*vals))
+            extra="<h3>移动端实验中位数</h3>"+table(["页面","LCP 秒","CLS","TBT 毫秒"],metrics)
+        sections.append(f'<section id="{slug}"><div class="heading-score"><div><div class="kicker">专项诊断 · 固定 V0.4 规则</div><h2>{text(dimension)}</h2></div><div><strong>{pct(d["normalized"])}</strong><span>已测折算 /100</span></div></div>'+
+                        f'<div class="strip"><span>设计权重 <b>{num(d["weight"])}%</b></span><span>实得 <b>{num(d["points"])}/{num(d["tested_weight"])}</b></span><span>未测权重 <b>{num(d["weight"]-d["tested_weight"]-d["na_weight"])}</b></span></div>'+
+                        table(["规则 / 通过标准","通过/适用","实得/满分","已测权重","本轮判断"],rules,"rules")+extra+
+                        '<h3>逐项证据与整改目标</h3>'+"".join(deep)+"</section>")
+    def mini(v,label):return f'<div class="mini"><strong>{text(v)}</strong><span>{text(label)}</span></div>'
+    overview=(f'<section id="overview"><div class="hero"><div><div class="kicker">B2B 外贸独立站综合评估 · {text(engine.RUBRIC["version"])}</div><h1>{company}</h1><p>评估对象　{target}</p><small>运行编号 {run} · 已冻结规则与样本</small></div><div class="hero-score"><div class="ring" style="--rate:{total or 0:.4f}%"><div><strong>{score_text}</strong><span>/100</span></div></div><b>综合得分（已测折算）</b><small>实得 {num(score["points"])}/{num(measured)} · 已测权重 {num(measured)}%（设计满分100）</small></div></div>'+
+        '<div class="minis">'+mini(len(scope["pages"]),"主样本 URL")+mini(len(scope["product_fields"]),"产品 / 待补样本槽")+mini(num(unknown),"待测权重")+mini(len({x["rule"] for x in score["critical"]}),"优先整改规则")+'</div><h3>七维得分</h3><div class="cards">'+"".join(cards)+f'</div><div class="box"><b>本轮结论</b><p>{summary}</p></div></section>')
+    sample_rows=[(text(code),safe_link(url,url),text(scope["semantic_anchors"].get(code,""))) for code,url in scope["pages"].items()]
+    missing=scope.get("missing_page_roles",[])
+    unresolved=scope.get("unresolved_products",{})
+    missing_text="；".join(map(str,missing)) if isinstance(missing,list) else str(missing)
+    scope_body=(f'<section id="scope"><h2>范围、数据与评分口径</h2><p>适用权重 {num(applicable)}/100 · 已测 {num(measured)} · 未测 {num(unknown)} · 不适用 {num(score["na_weight"])}。单项按固定权重与通过比例计算。未测项从可评分上限剔除。</p><p class="muted">GEO 仅检测站内发现、抓取、提取和数据一致性。实际 AI 曝光、排名、流量、销售与真实送达需独立证据。</p>{table(["编号","实际 URL","事实锚点"],sample_rows)}'+
+      (f'<div class="box warn">未找到的页面角色：{text(missing_text)}；产品待补样本：{text(unresolved)}</div>' if missing or unresolved else '')+f'<p class="minor">规则 SHA-256：{text(score["signature"]["rubric_sha256"])}<br>范围 SHA-256：{text(score["signature"]["scope_sha256"])}</p></section>')
+    nav.append(("growth","整改与复测"))
+    gaps=[]
+    for dimension,d in score["dimensions"].items():
+        for r in d["rules"]:
+            gap=r["tested_weight"]-r["points"]
+            if gap>0.000001:
+                public=commentary.get("rules",{}).get(r["id"],{})
+                priority=public.get("priority","P1")
+                if any(x["rule"]==r["id"] for x in score["critical"]):priority="P0"
+                gaps.append((priority,gap,r,public))
+    gaps.sort(key=lambda x:({"P0":0,"P1":1,"P2":2}.get(x[0],3),-x[1]))
+    actions=[(text(prio),text(r["id"]+" "+r["name"]),text(num(gap)),text(public.get("action") or engine.RULES[r["id"]]["pass"]),
+              text(public.get("acceptance") or engine.RULES[r["id"]]["pass"])) for prio,gap,r,public in gaps]
+    grow='<section id="growth"><h2>整改与增长台账</h2><p>已测缺口是固定规则下可复测的权重差。达到整改目标后，以新检测证据计算实际变化。</p>'+table(["优先级","规则","已测缺口","整改动作","复测目标"],actions)
+    if score["critical"]:
+        grow+='<div class="box warn"><b>优先整改未通过</b><p>'+text("；".join(c["rule"]+" "+c["unit"] for c in score["critical"]))+"</p></div>"
+    if previous_path:
+        prev=engine.read(previous_path);delta=engine.compare(prev,obs)
+        grow+=f'<h3>与上一相同口径基线的实际差异</h3><div class="strip"><span>可比较权重 <b>{num(delta["common_weight"])}</b></span><span>实际权重增量 <b>{delta["comparable_delta"]:+.2f}</b></span><span>共同已测分 <b>{pct(delta["same_coverage_percent_before"])} → {pct(delta["same_coverage_percent_after"])}</b></span></div><p>新增检测权重 {num(delta["newly_measured_weight"])}；丢失检测 {num(delta["lost_measured_weight"])}；环境/适用性不可比较 {num(delta["incomparable_weight"])}。</p>'
+        changes=[]
+        for r in delta["rules"]:
+            if abs(r["comparable_delta"])>1e-8 or r["changed_units"]:
+                changes.append((text(r["id"]+" "+r["name"]),text(f'{r["comparable_delta"]:+.3f}'),text("、".join(u["unit"]+" "+u["before"]+"→"+u["after"] for u in r["changed_units"]))))
+        grow+=table(["规则","同口径权重增量","发生变化的固定样本"],changes) if changes else '<p>共同已测样本暂未发现规则得分变化。</p>'
+    else:
+        grow+='<div class="box"><b>本轮建立比较基线</b><p>整改后保留同一 scope.json 和规则版本，重新采集与判定，使用 compare 得出同覆盖的增量。尚无实际整改后复测结果。</p></div>'
+    grow+='<h3>复测证据</h3><p>每次保存 scope.json、observations.json、score.json、证据原件与 comparison.json（如有）。HTML 内含公开摘要和采样 URL，原件保存在任务工作区。</p></section>'
+    css=(engine.ROOT/"assets/report.css").read_text("utf-8")
+    html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:"><title>'+company+" · B2B 独立站评估</title><style>"+css+"</style></head><body><nav>"+"".join(f'<a href="#{slug}">{text(label)}</a>' for slug,label in nav)+"</nav><main>"+overview+scope_body+"".join(sections)+grow+"<footer>公开页面样本评估 · 规则版本 V0.4</footer></main></body></html>"
+    output=Path(output);output.parent.mkdir(parents=True,exist_ok=True);output.write_text(html,"utf-8")
+    print(output.resolve())
+
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--scope",required=True);p.add_argument("--observations",required=True);p.add_argument("--evidence",required=True);p.add_argument("--output",required=True)
+    p.add_argument("--commentary");p.add_argument("--previous")
+    args=p.parse_args()
+    render(args.scope,args.observations,args.evidence,args.output,args.commentary,args.previous)

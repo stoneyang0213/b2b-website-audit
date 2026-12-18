@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.env
+.env.*
+audit-run*/
+evidence/
+report.html
+observations.json
+score.json
+comparison.json
+review.json
+commentary.json
+scope.json
