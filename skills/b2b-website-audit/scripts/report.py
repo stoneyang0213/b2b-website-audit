@@ -5,6 +5,7 @@ from pathlib import Path
 from statistics import median
 from urllib.parse import urlsplit
 import audit_engine as engine
+from interview import business_rows
 
 
 def text(x):
@@ -41,6 +42,41 @@ def bar(value):
     return f'<span class="bar {"low" if v<50 else ""}"><i style="width:{v:.3f}%"></i></span>'
 
 
+def coverage_label(measured, applicable):
+    if not applicable:
+        return "不适用"
+    if not measured:
+        return "待测"
+    if measured < applicable / 2:
+        return "覆盖不足"
+    return ""
+
+
+def dimension_card(dimension, d, slug):
+    measured = d["tested_weight"]
+    applicable = d["weight"] - d["na_weight"]
+    label = coverage_label(measured, applicable)
+    score = text(label) if label else f'{pct(d["normalized"])}<span> /100</span>'
+    coverage = f'已测 {num(measured)}/{num(applicable)} 权重'
+    if applicable:
+        coverage += f' · {pct(100 * measured / applicable)}%'
+    classes = "card limited" if label else "card"
+    return (f'<a class="{classes}" href="#{slug}"><div class="card-top"><span>{text(dimension)}</span>'
+            f'<span>{d["weight"]}%</span></div><div class="number">{score}</div>'
+            f'{bar(d["normalized"]) if not label else ""}<small>{coverage}</small>'
+            f'<small>实得 {num(d["points"])} · 待测 {num(applicable-measured)} · 不适用 {num(d["na_weight"])}</small></a>')
+
+
+def business_section(path, target, repeat):
+    rows = business_rows(path, target, repeat)
+    safe_rows = [tuple(text(value) for value in row) for row in rows]
+    return ('<section id="business"><h2>搜索、访问与询盘</h2>'
+            '<p>此处列出客户授权展示的经营汇总，独立于网站质量评分。空缺表示暂无可展示数据。</p>'
+            + table(["来源", "统计时段", "统计范围", "客户提供的汇总"], safe_rows)
+            + '<p class="muted">搜索点击、访问会话、关键事件和有效询盘各有统计口径。'
+              '核查询盘质量需以企业实际接收记录为准。</p></section>')
+
+
 def url_for(unit):
     code=unit.split("|")[0].split(":")[0]
     return engine.SCOPE["pages"].get(code) or engine.SCOPE.get("reference",{}).get(code)
@@ -53,11 +89,21 @@ def evidence_unit(unit,row,rule_id):
     note=row.get("public_note","")
     if not note and engine.RULES[rule_id]["method"] in ("auto","ratio"):
         note=str(row.get("note",""))[:240]
+        if rule_id == "S04" and note == "None":
+            note = "未见有效 canonical 地址"
     if isinstance(row.get("value"),(int,float)):
         note=f"实测数值 {row['value']:.6g}。" + note
     if not note:
-        note="可查阅本轮本地证据；" if row["state"] in ("pass","fail","measured") else "本项缺少可核查数据。"
-    return (label,tag(row["state"]),text(note),text(" · ".join(Path(p).name for p in row.get("evidence",[]))))
+        if row["state"] in ("pass","fail"):
+            note = ("达到标准 · " if row["state"] == "pass" else "未达到标准 · ") + engine.RULES[rule_id]["pass"]
+        else:
+            note = "本项不适用。" if row["state"] == "na" else "本项缺少可核查数据。"
+    refs = row.get("evidence", [])
+    # Private record names can contain customer or recipient information.
+    names = " · ".join(Path(p).name for p in refs)
+    if rule_id in ("C04","Q04","T05"):
+        names = "已核验脱敏记录" if refs and row["state"] in ("pass","fail") else "—"
+    return (label,tag(row["state"]),text(note),text(names))
 
 
 def load_commentary(path):
@@ -68,7 +114,7 @@ def load_commentary(path):
     return d
 
 
-def render(scope_path,obs_path,evidence,output,commentary_path=None,previous_path=None):
+def render(scope_path,obs_path,evidence,output,commentary_path=None,previous_path=None,intake_path=None):
     engine.configure(scope_path);scope=engine.SCOPE
     obs=engine.read(obs_path)
     engine.verify_evidence(obs,evidence)
@@ -83,17 +129,32 @@ def render(scope_path,obs_path,evidence,output,commentary_path=None,previous_pat
     measured=score["tested_weight"]
     applicable=100-score["na_weight"]
     unknown=applicable-measured
-    score_text=pct(total)
+    label = coverage_label(measured, applicable)
+    score_text = label or num(total)
+    business = business_section(intake_path, scope["target"], bool(previous_path))
+    if obs.get("review_version") == 2 and not intake_path:
+        raise ValueError("New reports require --intake with completed interview answers")
     cards=[];sections=[];nav=[("overview","总分"),("scope","评估范围")]
     for i,(dimension,d) in enumerate(score["dimensions"].items(),1):
         slug=f"dim-{i}";nav.append((slug,dimension))
-        cards.append(f'<a class="card" href="#{slug}"><div class="card-top"><span>{text(dimension)}</span><span>{d["weight"]}%</span></div><div class="number">{pct(d["normalized"])}<span> /100</span></div>{bar(d["normalized"])}<small>实得 {num(d["points"])}/{num(d["tested_weight"])} 分 · 待测 {num(d["weight"]-d["tested_weight"]-d["na_weight"])} 分</small></a>')
+        cards.append(dimension_card(dimension,d,slug))
+        limit = coverage_label(d["tested_weight"], d["weight"] - d["na_weight"])
+        heading = limit or pct(d["normalized"])
+        basis = "待补充检测" if limit else "已测折算 /100"
+        if limit == "不适用":
+            basis = "本期无适用项"
         rules=[];deep=[]
         for r in d["rules"]:
             rid=r["id"];conf=engine.RULES[rid];review=commentary.get("rules",{}).get(rid,{})
-            actual=f'{r["passed"]}/{r["eligible"]}' if r["measured"] else "未测" if r["na_weight"]==0 else "不适用"
+            actual=f'{r["passed"]}/{r["measured"]}' if r["measured"] else "未测" if r["na_weight"]==0 else "不适用"
             awarded=num(r["points"]) if r["measured"] else "—"
-            hint=review.get("diagnosis") or (f"{r['passed']}/{r['eligible']} 可测样本通过。" if r["measured"] else "待取得可核查证据。")
+            hint=review.get("diagnosis") or (f"{r['passed']}/{r['measured']} 已测样本通过。" if r["measured"] else "待取得可核查证据。")
+            if r["na_weight"]:
+                hint = review.get("diagnosis") or "本期无适用对象。"
+            if rid == "S02" and r["measured"]:
+                failed = [u for u,v in obs["checks"][rid].items() if v["state"] == "fail"]
+                products = [u for u in failed if u in scope["product_fields"]]
+                hint = f"未通过 {len(failed)} 页，其中产品页 {len(products)} 个。" + "、".join(failed)
             rules.append((f'<b>{rid} {text(r["name"])}</b><small>{text(conf["pass"])}</small>',text(actual),
                           f"<b>{awarded}</b>/{num(r['weight'])}",f'{num(r["tested_weight"])} 分',text(hint)))
             units=obs["checks"][rid]
@@ -124,21 +185,21 @@ def render(scope_path,obs_path,evidence,output,commentary_path=None,previous_pat
                     v=[x.get("value") for u,x in obs["checks"][key].items() if u.startswith(code+"|") and isinstance(x.get("value"),(int,float))]
                     vals.append(f"{median(v)/divisor:.4g}" if len(v)==3 else "未完成三轮")
                 metrics.append((safe_link(code,scope["pages"][code]),*vals))
-            extra="<h3>移动端实验中位数</h3>"+table(["页面","LCP 秒","CLS","TBT 毫秒"],metrics)
-        sections.append(f'<section id="{slug}"><div class="heading-score"><div><div class="kicker">专项诊断 · 固定 V0.4 规则</div><h2>{text(dimension)}</h2></div><div><strong>{pct(d["normalized"])}</strong><span>已测折算 /100</span></div></div>'+
+            extra="<h3>移动端实验中位数</h3><p>实验指标按每次实测值评分，中位数用于汇总展示。</p>"+table(["页面","LCP 秒","CLS","TBT 毫秒"],metrics)
+            if not any(r["measured"] for r in d["rules"] if r["id"] != "T01"):
+                extra = '<div class="box warn">加载速度、布局稳定性、交互与真实用户体验均待测。HTTPS 访问结果仅说明页面可达性。</div>' + extra
+        sections.append(f'<section id="{slug}"><div class="heading-score"><div><div class="kicker">专项诊断 · 固定 V0.4 规则</div><h2>{text(dimension)}</h2></div><div><strong>{heading}</strong><span>{basis}</span></div></div>'+
                         f'<div class="strip"><span>设计权重 <b>{num(d["weight"])}%</b></span><span>实得 <b>{num(d["points"])}/{num(d["tested_weight"])}</b></span><span>未测权重 <b>{num(d["weight"]-d["tested_weight"]-d["na_weight"])}</b></span></div>'+
-                        table(["规则 / 通过标准","通过/适用","实得/满分","已测权重","本轮判断"],rules,"rules")+extra+
+                        table(["规则 / 通过标准","通过/已测","实得/满分","已测权重","本轮判断"],rules,"rules")+extra+
                         '<h3>逐项证据与整改目标</h3>'+"".join(deep)+"</section>")
     def mini(v,label):return f'<div class="mini"><strong>{text(v)}</strong><span>{text(label)}</span></div>'
-    overview=(f'<section id="overview"><div class="hero"><div><div class="kicker">B2B 外贸独立站综合评估 · {text(engine.RUBRIC["version"])}</div><h1>{company}</h1><p>评估对象　{target}</p><small>运行编号 {run} · 已冻结规则与样本</small></div><div class="hero-score"><div class="ring" style="--rate:{total or 0:.4f}%"><div><strong>{score_text}</strong><span>/100</span></div></div><b>综合得分（已测折算）</b><small>实得 {num(score["points"])}/{num(measured)} · 已测权重 {num(measured)}%（设计满分100）</small></div></div>'+
-        '<div class="minis">'+mini(len(scope["pages"]),"主样本 URL")+mini(len(scope["product_fields"]),"产品 / 待补样本槽")+mini(num(unknown),"待测权重")+mini(len({x["rule"] for x in score["critical"]}),"优先整改规则")+'</div><h3>七维得分</h3><div class="cards">'+"".join(cards)+f'</div><div class="box"><b>本轮结论</b><p>{summary}</p></div></section>')
     sample_rows=[(text(code),safe_link(url,url),text(scope["semantic_anchors"].get(code,""))) for code,url in scope["pages"].items()]
     missing=scope.get("missing_page_roles",[])
     unresolved=scope.get("unresolved_products",{})
     missing_text="；".join(map(str,missing)) if isinstance(missing,list) else str(missing)
     scope_body=(f'<section id="scope"><h2>范围、数据与评分口径</h2><p>适用权重 {num(applicable)}/100 · 已测 {num(measured)} · 未测 {num(unknown)} · 不适用 {num(score["na_weight"])}。单项按固定权重与通过比例计算。未测项从可评分上限剔除。</p><p class="muted">GEO 仅检测站内发现、抓取、提取和数据一致性。实际 AI 曝光、排名、流量、销售与真实送达需独立证据。</p>{table(["编号","实际 URL","事实锚点"],sample_rows)}'+
       (f'<div class="box warn">未找到的页面角色：{text(missing_text)}；产品待补样本：{text(unresolved)}</div>' if missing or unresolved else '')+f'<p class="minor">规则 SHA-256：{text(score["signature"]["rubric_sha256"])}<br>范围 SHA-256：{text(score["signature"]["scope_sha256"])}</p></section>')
-    nav.append(("growth","整改与复测"))
+    nav.extend([("business","经营数据"),("growth","整改与复测")])
     gaps=[]
     for dimension,d in score["dimensions"].items():
         for r in d["rules"]:
@@ -149,6 +210,20 @@ def render(scope_path,obs_path,evidence,output,commentary_path=None,previous_pat
                 if any(x["rule"]==r["id"] for x in score["critical"]):priority="P0"
                 gaps.append((priority,gap,r,public))
     gaps.sort(key=lambda x:({"P0":0,"P1":1,"P2":2}.get(x[0],3),-x[1]))
+    urgent = sum(1 for priority, *_ in gaps if priority == "P0")
+    score_visual = (f'<strong class="limited-score">{score_text}</strong>' if label else
+                    f'<div class="ring" style="--rate:{total:.4f}%"><div><strong>{score_text}</strong><span>/100</span></div></div>')
+    overview = (f'<section id="overview"><div class="hero"><div><div class="kicker">B2B 外贸独立站综合评估 · {text(engine.RUBRIC["version"])}</div>'
+                f'<h1>{company}</h1><p>评估对象　{target}</p><small>运行编号 {run} · 已冻结规则与样本</small>'
+                f'<p class="coverage">已测权重 {num(measured)}/100 · 待测 {num(unknown)} · 不适用 {num(score["na_weight"])}</p>'
+                f'</div><div class="hero-score">{score_visual}<b>综合得分（已测折算）</b>'
+                f'<small>实得 {num(score["points"])} / 已测 {num(measured)}</small></div></div>'
+                '<div class="minis">' + mini(len(scope["pages"]),"主样本 URL")
+                + mini(len(scope["product_fields"]),"产品样本（含待补）")
+                + mini(f"{num(measured)}%","检测覆盖（满权重 100）") + mini(urgent,"P0 整改项")
+                + '</div><h3>七维得分</h3><div class="cards">' + "".join(cards)
+                + '</div><p class="minor">各维度按已测部分折算。已测不足适用权重一半时，只展示已测范围与实得分。</p>'
+                + f'<div class="box"><b>本轮结论</b><p>{summary}</p></div></section>')
     actions=[(text(prio),text(r["id"]+" "+r["name"]),text(num(gap)),text(public.get("action") or engine.RULES[r["id"]]["pass"]),
               text(public.get("acceptance") or engine.RULES[r["id"]]["pass"])) for prio,gap,r,public in gaps]
     grow='<section id="growth"><h2>整改与增长台账</h2><p>已测缺口是固定规则下可复测的权重差。达到整改目标后，以新检测证据计算实际变化。</p>'+table(["优先级","规则","已测缺口","整改动作","复测目标"],actions)
@@ -159,6 +234,8 @@ def render(scope_path,obs_path,evidence,output,commentary_path=None,previous_pat
         grow+=f'<h3>与上一相同口径基线的实际差异</h3><div class="strip"><span>可比较权重 <b>{num(delta["common_weight"])}</b></span><span>实际权重增量 <b>{delta["comparable_delta"]:+.2f}</b></span><span>共同已测分 <b>{pct(delta["same_coverage_percent_before"])} → {pct(delta["same_coverage_percent_after"])}</b></span></div><p>新增检测权重 {num(delta["newly_measured_weight"])}；丢失检测 {num(delta["lost_measured_weight"])}；环境/适用性不可比较 {num(delta["incomparable_weight"])}。</p>'
         changes=[]
         for r in delta["rules"]:
+            if r.get("reason"):
+                grow += f'<p>{text(r["id"])} · {text(r["reason"])}</p>'
             if abs(r["comparable_delta"])>1e-8 or r["changed_units"]:
                 changes.append((text(r["id"]+" "+r["name"]),text(f'{r["comparable_delta"]:+.3f}'),text("、".join(u["unit"]+" "+u["before"]+"→"+u["after"] for u in r["changed_units"]))))
         grow+=table(["规则","同口径权重增量","发生变化的固定样本"],changes) if changes else '<p>共同已测样本暂未发现规则得分变化。</p>'
@@ -166,7 +243,7 @@ def render(scope_path,obs_path,evidence,output,commentary_path=None,previous_pat
         grow+='<div class="box"><b>本轮建立比较基线</b><p>整改后保留同一 scope.json 和规则版本，重新采集与判定，使用 compare 得出同覆盖的增量。尚无实际整改后复测结果。</p></div>'
     grow+='<h3>复测证据</h3><p>每次保存 scope.json、observations.json、score.json、证据原件与 comparison.json（如有）。HTML 内含公开摘要和采样 URL，原件保存在任务工作区。</p></section>'
     css=(engine.ROOT/"assets/report.css").read_text("utf-8")
-    html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:"><title>'+company+" · B2B 独立站评估</title><style>"+css+"</style></head><body><nav>"+"".join(f'<a href="#{slug}">{text(label)}</a>' for slug,label in nav)+"</nav><main>"+overview+scope_body+"".join(sections)+grow+"<footer>公开页面样本评估 · 规则版本 V0.4</footer></main></body></html>"
+    html='<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:"><title>'+company+" · B2B 独立站评估</title><style>"+css+"</style></head><body><nav>"+"".join(f'<a href="#{slug}">{text(label)}</a>' for slug,label in nav)+"</nav><main>"+overview+scope_body+"".join(sections)+business+grow+"<footer>公开页面样本评估 · 规则版本 V0.4</footer></main></body></html>"
     output=Path(output);output.parent.mkdir(parents=True,exist_ok=True);output.write_text(html,"utf-8")
     print(output.resolve())
 
@@ -174,6 +251,6 @@ def render(scope_path,obs_path,evidence,output,commentary_path=None,previous_pat
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--scope",required=True);p.add_argument("--observations",required=True);p.add_argument("--evidence",required=True);p.add_argument("--output",required=True)
-    p.add_argument("--commentary");p.add_argument("--previous")
+    p.add_argument("--commentary");p.add_argument("--previous");p.add_argument("--intake")
     args=p.parse_args()
-    render(args.scope,args.observations,args.evidence,args.output,args.commentary,args.previous)
+    render(args.scope,args.observations,args.evidence,args.output,args.commentary,args.previous,args.intake)

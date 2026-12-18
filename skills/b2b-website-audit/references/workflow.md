@@ -2,7 +2,7 @@
 
 ## 1. 固定范围
 
-公司名称、主评估 URL 必填。产品品类、目标客户/市场、语言、目标、已有基线及用户愿意提供的佐证分别登记，未知字段待确认。由用户确认主域归属。
+先按 interview.md 逐轮访谈。运行 `python -X utf8 SKILL/scripts/interview.py intake.json`，把当前题发给客户并等待答复。仅在 READY 后继续。主评估 URL、公司名称与已确认答案一致。经营数据保存在 intake.json，保持 scope 独立。
 
 按 scope-template.json 创建任务工作区 scope.json，换掉所有示例字段和占位 URL。BH 是首页，BA 公司介绍，BK 联系，BI 询盘，BC/BD 分类，BT 技术文章，B1–B6 产品。编号可扩展，必须唯一且与真实 URL 一一对应。首次评估后不得通过更换样本混算增长。
 
@@ -50,11 +50,13 @@ review.json 列明人工规则的通过条件及固定对象。每个单位填�
 
 pass / fail / unknown / na。fail 有实际检测与明确不满足；unknown 无可靠结果；na 为真正不适用及原因。pass/fail 必须有新证据相对路径、具体观察或检查位置。只适宜对外的摘要才写 public_note。
 
-- G02 锚点 pass 填 quote（本期原文），初始 HTML 与渲染文字都必须检出。语义锚点固定，原句可更新。
-- P01 规格字段 pass 填 value（具体原字串值），产品详情文本与可见文字均检出；未解释矛盾为 fail，注明原文和条件，另填 conflict: true。没有确认的媒体内容不推断。
+- 使用本轮程序生成的 review_version 2 模板。人工项 pass/fail 均填 public_note，简写具体位置与发现，敏感材料只写脱敏核验结果。每个样本独立判断。以原始检查位置及可见文字为依据，HTML 直接向客户展示该摘要。
+- G02 每页事先固定一项可客观核对的具体事实。pass 填 selector（初始 HTML 唯一内容元素的 CSS 选择器）及 quote（不超过 300 字，完整表达该事实的连续原句）。引用本页原始 HTML 和可见渲染记录，原句须在该元素和可见正文中同时命中。单独出现的产品名、导航词或型号不足以证明规格、年份和用途。多项组成的旧锚点须逐一确认，证据不足保留 unknown。
+- P01 通过项也填 selector、quote，另填 value（原句中的具体字段值）。例：`{"state":"pass","selector":"#specs tr:nth-child(2)","quote":"Rated current 2 A","value":"2 A","note":"该型号额定电流行明确标识单位","public_note":"规格表的额定电流为 2 A","evidence":["raw/B1.html","render/B1.json"]}`。核对字段、数值、单位和产品归属。材料 Copper 不能单凭字面推断为导体材质。已核实缺失为 fail，含义不明为 unknown，明确矛盾为 fail 并填 conflict 为 true。原始 HTML 与可见正文均须核实。不得以其他 SKU、推荐卡片或案例文字代替。
 - G05：无依据的零价、错误金额或币种为 fail；询价站若未声明虚假机器报价也可通过。
 - P02：公开料号与机器 SKU 的可追溯关系；不存在这一映射不等于产品没有其他型号。
 - C04、T05、Q04 需要证书原件、URL 级现场 CWV、企业授权实发的送达证据。无资料/授权为 unknown。
+- T05 通过或失败都需 field 对象，例如 `{"url":"https://example.invalid/","level":"url","device":"mobile","source":"CrUX","start":"2026-05-01","end":"2026-05-28","lcp_ms_p75":2200,"inp_ms_p75":180,"cls_p75":0.08}`，仅为格式示例。device 为 mobile、desktop 或 all，来源和设备及窗口长度用于复测比对。T02–T04 逐次按阈值评分，中位数仅用于展示。
 - Q03 检查数量字段或可见数量指引。电话、邮箱存在不证明实际送达。
 - I01 针对英文主站。指定其他主语言时声明适用限制，其他语言没有开设不构成失败。
 
@@ -63,7 +65,7 @@ pass / fail / unknown / na。fail 有实际检测与明确不满足；unknown �
     python SKILL/scripts/audit_engine.py --scope audit-run-001/scope.json observe audit-run-001/evidence audit-run-001/review.json baseline-YYYYMMDD audit-run-001/observations.json
     python SKILL/scripts/audit_engine.py --scope audit-run-001/scope.json score audit-run-001/observations.json audit-run-001/score.json
 
-observe 复用双 robots 解析器、自动元数据/结构化类型/性能等并核对人工正例。解析器未同时运行或有异议，G01 保留 unknown。sitemap index 并非页面 loc 表，子地图未测时维持未知。
+observe 复用双 robots 解析器、自动元数据/结构化类型/性能等并核对人工正例。解析器未同时运行或有异议，G01 保留 unknown。采集器在访问许可与采样预算内处理至多 6 个同源一级子地图。子地图必须全部有有效证据才计算 S05、S06，索引地址和图片地址不计入页面清单。
 
 如只能用宿主工具分项取证，可用 observation-template 建立全量 unknown 的模板，填核实后的数据及证据。固定单位不得改名或删掉；动态地图 ratio 的 state=measured、passed=不同 loc 数、total=总 loc 数、evidence=原件路径；未测 ratio state=unknown。seal 核验原件与 SHA-256，G02/P01 正例仍需 raw 与浏览器文字字面匹配。
 
@@ -90,7 +92,9 @@ observe 复用双 robots 解析器、自动元数据/结构化类型/性能等�
 
 示例仅示字段格式，实际发现、优先级、影响和动作全部按本次真实证据填写。主要扣分规则填 diagnosis/action/acceptance；未测指标只给补测目标。P0 必须基于实际风险。report.py 自动生成每项实得/满分、通过/适用数量与缺口。原始数据不嵌入公开 HTML；证据 URL 可点击，手工原句仅在明确适合分享时填 public_note。不要另外生成模型主观总分或未来预测。
 
-    python SKILL/scripts/report.py --scope audit-run-001/scope.json --observations audit-run-001/observations.json --evidence audit-run-001/evidence --commentary audit-run-001/commentary.json --output audit-run-001/report.html
+    python SKILL/scripts/report.py --scope audit-run-001/scope.json --observations audit-run-001/observations.json --evidence audit-run-001/evidence --commentary audit-run-001/commentary.json --intake intake.json --output audit-run-001/report.html
+
+overview 只写主要业务发现、风险和行动。分数、覆盖、未测权重、P0 数量由程序计算，不在自由文本重复。诊断逐项核对未通过的页面 ID，避免把全部失败数当成产品失败数。经营数字只放在经授权的经营数据区。半数以下适用权重已测时，专项与首屏标记覆盖不足，展示实得及已测权重，避免局部通过误读为满分。旧报告可不传 --intake 离线重建。
 
 主交付独立 HTML；留档 scope.json、observations.json、score.json、原始证据与 commentary。基线证据 ZIP 可单独交给用户，默认仅本地保留。在线分享用平台真正生成的链接。
 
@@ -99,9 +103,11 @@ observe 复用双 robots 解析器、自动元数据/结构化类型/性能等�
 使用同一 scope.json 原字节及相同 rubric，新目录新采集、新填写。环境变化单独披露。实际复测：
 
     python SKILL/scripts/audit_engine.py --scope audit-run-002/scope.json compare audit-run-001/observations.json audit-run-002/observations.json audit-run-002/comparison.json
-    python SKILL/scripts/report.py --scope audit-run-002/scope.json --observations audit-run-002/observations.json --previous audit-run-001/observations.json --evidence audit-run-002/evidence --commentary audit-run-002/commentary.json --output audit-run-002/report.html
+    python SKILL/scripts/report.py --scope audit-run-002/scope.json --observations audit-run-002/observations.json --previous audit-run-001/observations.json --evidence audit-run-002/evidence --commentary audit-run-002/commentary.json --intake intake.json --output audit-run-002/report.html
 
 比较输出 comparable_delta、共同测得权重和共同已测百分制变化、变化的规则/样本及双方证据编号。newly_measured_weight、lost_measured_weight 与 incomparable_weight 分开记录；规则或范围签名不同拒绝比较，建立新基线。
+
+旧版人工取证与第 2 版模板跨版比较时，G02、P01 共同已测项单列为不可比。要纳入增长，请用同一证据要求复核历史原件并另存基线。
 
 ## 技术依据与开源组件
 

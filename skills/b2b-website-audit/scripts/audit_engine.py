@@ -1,8 +1,10 @@
 """Versioned, evidence-backed scoring and comparable-sample deltas. No network."""
 import argparse
 from collections import Counter, defaultdict
+from datetime import date
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -95,7 +97,8 @@ def observed(ok, note, evidence):
 
 
 def blank_review():
-    return {"signature": SIGNATURE, "instruction": "依据每条 pass 条件独立核查新证据。pass/fail 必须填写 note（原句或缺失/矛盾的检查位置）及新 evidence 相对路径；G02 pass 填 quote，P01 pass 填 value，P01 矛盾 fail 另填 conflict=true。其余未确认保留 unknown。",
+    return {"signature": SIGNATURE, "review_version": 2,
+            "instruction": "逐项核对新证据，pass/fail 填 note、可公开的 public_note 及 evidence。G02/P01 通过项填 selector 和含上下文的 quote，P01 另填 value。T05 需 URL 级现场数值。详见 workflow.md。存疑留 unknown。",
             "review_rules": {r["id"]: {"name":r["name"], "pass":r["pass"], "weight":r["weight"]}
                              for r in RULES.values() if r["method"] == "review"},
             "checks": {
@@ -148,7 +151,9 @@ def load_pages(evidence):
         types = set()
         for obj in expanded:
             value = obj.get("@type", [])
-            types.update(value if isinstance(value, list) else [value])
+            for kind in (value if isinstance(value, list) else [value]):
+                if isinstance(kind, str) and kind.strip():
+                    types.add(kind.strip())
         pages[code] = {
             "record": r, "refs": [r["file"], f"render/{code}.json"], "doc": doc,
             "title": title, "h1": next((h for h in h1s if h), ""), "desc": desc.get("content", "").strip() if desc else "",
@@ -158,21 +163,46 @@ def load_pages(evidence):
     return pages
 
 
+def sitemap_entries(payload):
+    try:
+        root = ElementTree.fromstring(payload)
+    except ElementTree.ParseError:
+        return "", []
+    kind = root.tag.split("}")[-1]
+    element = "sitemap" if kind == "sitemapindex" else "url"
+    entries = root.findall(f"./{{*}}{element}")
+    values = [(node.findtext("{*}loc") or "").strip() for node in entries]
+    if not all(values) or (kind == "sitemapindex" and len(values) > 6):
+        return "", []
+    return kind, values
+
+
 def get_sitemap(evidence):
     raw_file = evidence / "raw/BS.xml"
-    if not raw_file.is_file():
-        return None
     record_file = evidence / "render/BS.json"
-    if record_file.is_file() and read(record_file).get("status") != 200:
-        return None
-    try:
-        xml = ElementTree.parse(raw_file)
-        if xml.getroot().tag.split("}")[-1] != "urlset":
-            return None  # sitemap index addresses are not content-page URLs
-        values = [x.text.strip() for x in xml.findall(".//{*}loc") if x.text and x.text.strip()]
-        return values or None
-    except ElementTree.ParseError:
-        return None
+    if not raw_file.is_file() or (record_file.is_file() and read(record_file).get("status") != 200):
+        return [], []
+    kind, entries = sitemap_entries(raw_file.read_bytes())
+    refs = ["raw/BS.xml"]
+    if kind == "urlset":
+        return entries, refs
+    if kind != "sitemapindex":
+        return [], []
+    # Only a complete set of child maps can establish absence or uniqueness.
+    urls = []
+    for i, url in enumerate(entries, 1):
+        raw, meta = f"raw/BS-{i}.xml", f"render/BS-{i}.json"
+        if not (evidence/raw).is_file() or not (evidence/meta).is_file():
+            return [], []
+        record = read(evidence/meta)
+        if record.get("status") != 200 or record.get("url") != url or record.get("final") != url:
+            return [], []
+        child_kind, child = sitemap_entries((evidence/raw).read_bytes())
+        if child_kind != "urlset" or not child:
+            return [], []
+        refs.extend([raw,meta])
+        urls.extend(child)
+    return urls, refs
 
 
 def robots_observations(evidence):
@@ -265,8 +295,8 @@ def automatic_checks(evidence):
     template = {k: p["desc"].casefold().replace(p["h1"].casefold(), "{product}")
                 for k, p in good.items() if k in PRODUCT_IDS and p["h1"]}
     templates = Counter(template.values())
-    sitemap = get_sitemap(evidence)
-    locs = set(sitemap or [])
+    sitemap, sitemap_refs = get_sitemap(evidence)
+    locs = set(sitemap)
     checks = defaultdict(dict)
     for code, p in pages.items():
         if not p:
@@ -274,13 +304,13 @@ def automatic_checks(evidence):
         refs = p["refs"]
         record = p["record"]
         is_browser = record.get("method") == "browser" or bool(record.get("browser"))
-        checks["T01"][code] = (observed(record["status"] == 200 and record.get("final") == record["url"],
+        checks["T01"][code] = (observed(urlsplit(record["url"]).scheme == "https" and record["status"] == 200 and record.get("final") == record["url"],
                                       f"HTTP {record['status']}，final={record.get('final')}", refs)
                                 if isinstance(record.get("status"), int) and is_browser else result("unknown", "未获浏览器主文档状态", refs))
         if code not in good:
             continue
         title = p["title"]
-        checks["S01"][code] = (observed(bool(title) and titles[title] == 1, title, refs)
+        checks["S01"][code] = (observed(bool(title) and titles[title] == 1, title or "页面 title 为空", refs)
                                 if len(good) == len(PAGE_IDS) or not title or titles[title] > 1
                                 else result("unknown", "其余样本未全部取得，唯一性待核", refs))
         desc_valid = bool(p["desc"]) and p["desc"].casefold() != p["h1"].casefold()
@@ -296,14 +326,14 @@ def automatic_checks(evidence):
         else:
             checks["S02"][code] = observed(desc_valid, "描述非空且不等于 H1" if desc_valid else "描述空或等于 H1", refs)
         checks["S03"][code] = observed(bool(p["h1"]), p["h1"] or "未见文字 H1", refs)
-        checks["S04"][code] = observed(p["canonical"] == record["url"], str(p["canonical"]), refs)
+        checks["S04"][code] = observed(p["canonical"] == record["url"], p["canonical"] or "未见有效 canonical 地址", refs)
         checks["S05"][code] = (observed(record["url"] in locs and not p["noindex"],
                                        "地图包含且无 noindex" if record["url"] in locs and not p["noindex"] else "地图缺少或 noindex",
-                                       refs + ["raw/BS.xml"]) if sitemap is not None else result("unknown", "地图未测", refs))
+                                       refs + sitemap_refs) if sitemap else result("unknown", "地图未测", refs))
         if code == "BH":
-            checks["G03"][code] = observed("Organization" in p["types"], ", ".join(p["types"]), refs)
+            checks["G03"][code] = observed("Organization" in p["types"], ", ".join(p["types"]) or "未发现 Organization 结构化数据", refs)
         if code in PRODUCT_IDS:
-            checks["G04"][code] = observed("Product" in p["types"], ", ".join(p["types"]), refs)
+            checks["G04"][code] = observed("Product" in p["types"], ", ".join(p["types"]) or "未发现 Product 结构化数据", refs)
             checks["Q02"][code] = observed(bool(p["doc"].select_one('a[href^="tel:"]') and p["doc"].select_one('a[href^="mailto:"]')),
                                            "电话与邮件链接检查", refs)
         wrong = {k: v for k, v in p["alternates"].items() if k in ("en", "x-default") and v != record["url"]}
@@ -314,8 +344,8 @@ def automatic_checks(evidence):
     checks["G01"] = robots_observations(evidence)
     checks.update(performance_observations(evidence))
     checks["S06"] = ({"ratio": {"state": "measured", "passed": len(locs), "total": len(sitemap),
-                               "note": "不同 loc 原值 / loc 总数", "evidence": ["raw/BS.xml"]}}
-                     if sitemap is not None else {"ratio": {"state": "unknown", "note": "地图未测", "evidence": []}})
+                               "note": "不同 loc 原值 / loc 总数", "evidence": sitemap_refs}}
+                     if sitemap else {"ratio": {"state": "unknown", "note": "地图未测", "evidence": []}})
     for rule in RULES.values():
         if rule["method"] == "auto":
             for unit in get_group(rule["id"]):
@@ -323,8 +353,42 @@ def automatic_checks(evidence):
     return checks
 
 
-def validate_literal_evidence(evidence, checks):
+def validate_review(checks):
+    for rule_id, units in checks.items():
+        if RULES[rule_id]["method"] != "review":
+            continue
+        for unit, row in units.items():
+            if row["state"] not in ("pass", "fail"):
+                continue
+            note = row.get("public_note")
+            if not isinstance(note, str) or not note.strip() or "可查阅本轮本地证据" in note:
+                raise ValueError(f"{rule_id}/{unit} needs a redacted public_note with the actual finding")
+            if rule_id == "T05":
+                validate_field_metrics(unit, row)
+
+
+def validate_field_metrics(unit, row):
+    field = row.get("field", {})
+    if field.get("url") != SCOPE["pages"][unit] or field.get("level") != "url":
+        raise ValueError(f"T05/{unit} needs URL-level field data for this page")
+    if field.get("device") not in ("mobile", "desktop", "all") or not field.get("source"):
+        raise ValueError(f"T05/{unit} needs device and field data source")
+    window = (date.fromisoformat(field["end"]) - date.fromisoformat(field["start"])).days + 1
+    values = [field.get(k) for k in ("lcp_ms_p75", "inp_ms_p75", "cls_p75")]
+    if window < 1 or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in values):
+        raise ValueError(f"T05/{unit} needs a valid period and three p75 metrics")
+    passed = all(v <= limit for v, limit in zip(values, (2500, 200, 0.1)))
+    if passed != (row["state"] == "pass"):
+        raise ValueError(f"T05/{unit} state disagrees with p75 metrics")
+    row["context"] = f"field|{field['source']}|{field['device']}|{window}d"
+
+
+def validate_literal_evidence(evidence, checks, version=1):
     evidence = Path(evidence)
+    if version not in (1, 2):
+        raise ValueError("Unsupported review version")
+    if version == 2:
+        validate_review(checks)
     # The semantic field/anchor stays fixed; its literal value may legitimately change.
     # Positive manual claims for those two rules must match new raw and rendered text.
     if not any(row["state"] == "pass" for key in ("G02","P01") for row in checks[key].values()):
@@ -342,7 +406,23 @@ def validate_literal_evidence(evidence, checks):
                 raise ValueError(f"{rule_id}/{unit} positive finding needs new literal evidence")
             # For product observations the reviewer checks the actual detail area.
             soup = source["doc"]
-            if rule_id == "P01":
+            if version == 2:
+                selector = row.get("selector", "")
+                excerpt = norm(row.get("quote") or "")
+                refs = row.get("evidence", [])
+                if not set(source["refs"]).issubset(refs):
+                    raise ValueError(f"{rule_id}/{unit} requires this page's raw and rendered evidence")
+                nodes = soup.select(selector) if selector else []
+                if (len(nodes) != 1 or nodes[0].name in ("body","html","head","script","style","nav","footer")
+                        or nodes[0].find_parent(["head","nav","footer","script","style"])):
+                    raise ValueError(f"{rule_id}/{unit} needs a unique selector within the relevant content")
+                text = nodes[0].get_text(" ", strip=True)
+                if (not excerpt or len(excerpt) > 300 or norm(quote) not in excerpt
+                        or (rule_id == "P01" and excerpt == norm(quote))
+                        or (rule_id == "G02" and len(excerpt.split()) < 2 and not re.search("[一-龥]{4}",excerpt))):
+                    raise ValueError(f"{rule_id}/{unit} needs a contextual quote supporting the field")
+                quote = excerpt
+            elif rule_id == "P01":
                 product = soup.select_one(".prodetails-bref")
                 headline = soup.h1.parent if soup.h1 else None
                 text = " ".join(x.get_text(" ", strip=True) for x in (headline,product) if x)
@@ -368,7 +448,8 @@ def observe(evidence, review_path, run_id):
             raise ValueError(f"{rule['id']} extra unknown sample")
         checks[rule["id"]] = {u: recorded.get(u, result("unknown", "未填写人工核查"))
                               for u in get_group(rule["id"])}
-    validate_literal_evidence(evidence, checks)
+    version = manual.get("review_version", 1)
+    validate_literal_evidence(evidence, checks, version)
     hashes = {}
     for rule_id, units in checks.items():
         for unit, row in units.items():
@@ -380,6 +461,7 @@ def observe(evidence, review_path, run_id):
                     raise ValueError(f"{rule_id}/{unit} missing or invalid evidence {ref}")
                 hashes[ref] = digest(path)
     return {"signature": SIGNATURE, "run_id": run_id, "review_sha256": digest(review_path),
+            **({"review_version": version} if version != 1 else {}),
             "evidence_sha256": dict(sorted(hashes.items())), "checks": dict(checks)}
 
 
@@ -416,6 +498,8 @@ def rule_score(r, observations):
 def score(data):
     if data["signature"] != SIGNATURE or set(data["checks"]) != set(RULES):
         raise ValueError("rubric/scope changed or rules missing")
+    if data.get("review_version") == 2:
+        validate_review(data["checks"])
     dims = {r["name"]: {"weight": r["weight"], "points": 0., "tested_weight": 0., "na_weight": 0., "rules": []}
             for r in RUBRIC["dimensions"]}
     for rule_id, r in RULES.items():
@@ -444,7 +528,7 @@ def seal(data, evidence):
     """For host-tool observations verify and fingerprint local evidence before scoring."""
     evidence = Path(evidence).resolve()
     score(data)
-    validate_literal_evidence(evidence, data["checks"])
+    validate_literal_evidence(evidence, data["checks"], data.get("review_version", 1))
     hashes = {}
     for rule_id, units in data["checks"].items():
         for unit, row in units.items():
@@ -469,6 +553,7 @@ def verify_evidence(data, evidence):
 
 def compare(before, after):
     original, current = score(before), score(after)
+    changed_review = before.get("review_version", 1) != after.get("review_version", 1)
     delta = []
     for rule_id, r in RULES.items():
         old, new = before["checks"][rule_id], after["checks"][rule_id]
@@ -500,6 +585,10 @@ def compare(before, after):
                         continue
                     a_known, b_known = a in ("pass","fail"), b in ("pass","fail")
                     if a_known and b_known:
+                        if changed_review and rule_id in ("P01","G02"):
+                            row["incomparable_weight"] += unit_weight
+                            row["reason"] = "人工取证要求改变，需按相同要求复核历史原件"
+                            continue
                         if first.get("context") != second.get("context"):
                             row["incomparable_weight"] += unit_weight
                             continue
@@ -571,7 +660,7 @@ def cli():
             else:
                 checks[r["id"]] = {unit: result("unknown", "等待可复查检测证据")
                                    for unit in get_group(r["id"])}
-        write(args.output, {"signature":SIGNATURE,"run_id":args.run_id,"evidence_sha256":{},"checks":checks})
+        write(args.output, {"signature":SIGNATURE,"run_id":args.run_id,"review_version":2,"evidence_sha256":{},"checks":checks})
     elif args.cmd == "init":
         init_run(args.run_dir)
     elif args.cmd == "observe":

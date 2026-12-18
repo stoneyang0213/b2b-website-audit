@@ -14,7 +14,7 @@ from urllib.parse import urljoin, urlsplit, urldefrag
 from urllib.request import Request, HTTPRedirectHandler, build_opener
 from xml.etree import ElementTree
 
-from audit_engine import read, write, VENDOR
+from audit_engine import read, write, VENDOR, sitemap_entries
 from bs4 import BeautifulSoup
 from geo_optimizer.utils.robots_parser import classify_bot, parse_robots_txt
 
@@ -216,7 +216,21 @@ def crawl(scope, evidence, getter, mode):
     if sitemap:
         permitted,why=crawling_policy(br,body,sitemap)
         if permitted:
-            save_request(sitemap,"BS",evidence,getter,allowed,assets,mode,".xml")
+            record, payload = save_request(sitemap,"BS",evidence,getter,allowed,assets,mode,".xml")
+            if record.get("status") in (401,403,429):
+                stopped.add(main_origin)
+            if record.get("status") == 200 and payload:
+                kind, children = sitemap_entries(payload)
+                if kind == "sitemapindex" and len(pages) + 2 + len(children) <= MAX_PAGES:
+                    for i, url in enumerate(children, 1):
+                        if origin(url) != main_origin or not crawling_policy(br,body,url)[0]:
+                            break
+                        child, _ = save_request(url, f"BS-{i}", evidence, getter, allowed, assets, mode, ".xml")
+                        if child.get("status") in (401,403,429):
+                            stopped.add(main_origin)
+                            break
+                        if child.get("status") != 200:
+                            break
         else:
             skipped(evidence,"BS",sitemap,why,mode)
     for code,url in pages.items():

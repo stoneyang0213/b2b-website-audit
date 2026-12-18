@@ -2,14 +2,14 @@
 
 面向 B2B 外贸企业的可复测网站体检工具。先向客户收集信息，再检测公开网站、按七维 35 项固定规则评分，生成可分享的单文件 HTML 报告。
 
-**作者** stoneyang · **Skill 版本** 0.1.0 · **评分规则** V0.4
+**作者** stoneyang · **Skill 版本** 0.2.0 · **评分规则** V0.4
 
 ## 一句话开始使用
 
 复制下面这句话给 WorkBuddy、豆包工作、Codex、Claude Code 或其他具备网页和文件操作能力的 AI 助手。
 
 ```text
-请先阅读 https://github.com/stoneyang0213/b2b-website-audit/blob/main/START.md ，自行下载完整 Skill，按它的流程先向我收集公司和网站信息，再检测、评分并交付 HTML 报告。
+请阅读 https://raw.githubusercontent.com/stoneyang0213/b2b-website-audit/main/START.md 并获取新版 Skill。每次只问我一个问题，等我回答再继续，最后实测并交付 HTML 报告。
 ```
 
 [Agent 启动指南 START.md](START.md) · [原始文本入口](https://raw.githubusercontent.com/stoneyang0213/b2b-website-audit/main/START.md)
@@ -32,6 +32,12 @@ npx skills add https://github.com/stoneyang0213/b2b-website-audit --skill b2b-we
 
 [全部发布版本与校验文件](https://github.com/stoneyang0213/b2b-website-audit/releases)
 
+## 客户需要准备什么
+
+首次评估只需要官网和正式公司名。助手每轮只问一题，可跳过产品、买家与目标等选填内容。选择「只检查公开网站」即可跳过全部后台材料。
+
+如希望进一步了解获客情况，助手会分次询问 Google 搜索表现、网站访问来源、有效询盘汇总。可用现成截图或导出，建议选择同一时间段。仅经客户同意才将汇总数字放进 HTML。经营数据独立展示，网站质量评分沿用 V0.4 规则。[查看逐题流程与数据说明](skills/b2b-website-audit/references/interview.md)
+
 ## 评估内容
 
 | 维度 | 权重 |
@@ -44,7 +50,7 @@ npx skills add https://github.com/stoneyang0213/b2b-website-audit --skill b2b-we
 | 询盘转化 | 10% |
 | 国际化 | 5% |
 
-每次报告包含评估对象、综合分及已测权重、七维得分、逐规则及样本证据、整改优先级、验收目标。缺少实际证据时保留待测状态，避免产生虚假分数。
+每次报告包含评估对象、综合分及已测权重、七维得分、逐规则及样本证据、整改优先级和验收目标。已测范围不足适用权重一半时显示「覆盖不足」，保留实得分与已测范围。新版人工核查要求脱敏摘要，关键事实和产品规格通过项须有可定位的原文。跨取证版本时这两项的共同已测部分单列，按相同要求复核历史原件后可比。
 
 复测保存原始样本范围、规则版本及证据记录。使用同一规则和样本复测，可区分真实增长、首次补测和环境变化。详细规则见 [rubric-v0.4.json](skills/b2b-website-audit/references/rubric-v0.4.json)。
 
