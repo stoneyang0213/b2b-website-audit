@@ -14,7 +14,7 @@
 
 ## 2. 执行命令
 
-下列 SKILL 为实际安装目录。所有命令在任务工作区运行。Python 3.10+（也可用 python3）；固定 HTML 解析库和两个 robots 解析器源码已随包提供。Node 支持 TypeScript 类型擦除时可运行 OpenSEO；否则 G01 保留未测。Playwright/Chrome 与 Lighthouse 是可选能力，不自动安装依赖或购买服务。
+下列 SKILL 为实际安装目录。所有命令在任务工作区运行。Python 3.10+（也可用 python3）。固定 HTML 解析库和两个 robots 解析器源码已随包提供。Node 支持 TypeScript 类型擦除时可运行 OpenSEO，否则保留实际解析结果并注明缺少交叉核验。不自动安装依赖或购买服务。
 
 ### A. 发现 URL
 
@@ -30,17 +30,24 @@ discovery/discovery.json 是首页实际链接候选。必要时用宿主网页�
 
 ### C. 只读采集（按宿主可用能力选择）
 
+先找宿主已有的 Lighthouse、Node 和 Chrome。已知可信安装位置可传 --cli 和 --chrome，支持 --cli 指向 lighthouse/cli/index.js，也支持 LIGHTHOUSE_CLI 和 PATH。不执行客户网站下载的程序。下方 capture 子命令采集后自动执行 D。默认允许使用 Google 处理本次已确认的公开页面地址。禁止外部测速或范围不明确时追加 --local-only，避免把网址发给第三方。
+
     python SKILL/scripts/capture.py --mode auto capture audit-run-001/scope.json audit-run-001/evidence
 
 正常 Chrome/Playwright 可用时取初始响应和可见正文，其余情况 HTTP-only。HTTP-only 无法证明浏览器可访问或渲染，因此 T01、G02 及需渲染验证项留待补测。响应保存于 evidence/raw 与 evidence/render，每条记录包含 id、url、start、status、final、method、headers、file、bytes 等，浏览器可用时另存 text、forms 和 browser 版本。遵守 robots、HTTP 拒绝和限速，仅采样公开页。
 
 如用宿主网页读取或浏览能力代替采集器，保存实际主文档响应为 evidence/raw/<ID>.html，生成 evidence/render/<ID>.json，至少记录真实 URL、时间、HTTP 状态、最终 URL、方法、响应文件、响应头、浏览器版本与可见 text（如有）。robots/sitemap 使用 BR.txt、BS.xml；不可获得原件时不造文件。搜索摘要可作旁证，无实际响应则不能宣称源码检查。完整响应与截图只留任务工作区。
 
-### D. 性能（可选）
+### D. 性能（自动执行，逐页核对）
 
-    python SKILL/scripts/performance.py audit-run-001/scope.json audit-run-001/evidence --cli /实际安装路径/lighthouse
+使用上面的 capture 命令后检查 evidence/performance-attempts.json，不要重复运行。若由宿主独立采集网页，在当前证据目录保存真实 robots 文件和来源记录，再执行以下命令。--local-only、--cli、--chrome 同样可用。
 
-固定 Lighthouse 13.8.0、mobile、simulate、RTT 150ms、1638.4kbps、CPU 4 倍降速、412×823、冷启动；最多两页、各三次。无 CLI 留未测，不安装全套工具拖延报告。TBT 是实验指标，真实 URL 级 CWV 需现场数据。比较记录 Chrome 主版本，工况改变的权重剔除出同口径增长。可从宿主取得实际 Lighthouse JSON 存 evidence/performance，必须有数值、设置、时间和最终 URL。
+    python SKILL/scripts/performance.py audit-run-001/scope.json audit-run-001/evidence
+
+1. 本地优先。首页与代表产品页各三次，Lighthouse 13.8.0、mobile、simulate、RTT 150ms、1638.4kbps、CPU 4 倍降速、412×823、冷启动。逐次检查 HTTP 200、最终 URL、版本、工况和有效数值。按次计分，已成功的轮次保留。复测剔除环境变化。宿主已完成相同工况的全量测试时可直接保存六份本轮 Lighthouse JSON 到 evidence/performance，含原始时间、版本、设置、主请求及测量值。
+2. 自动补测。工具缺失、版本不符、超时或输出无效时，只对未完成的公开页请求一次 [PageSpeed Insights 移动端 API](https://developers.google.com/speed/docs/insights/rest/v5/pagespeedapi/runpagespeed)。只提交网址和测试选项，无需密钥。核对终址、设备、版本、时间和三项指标，记录到检测日志。云端单次值只作参考，不与本地数据混算，不把实验 TBT 当作现场 INP。
+3. 访问限制优先。禁止提交带查询、片段、口令或内部路径的地址。遇到 robots 禁止、拒绝访问、限流、无法确认公网解析等情况，记录原因并停止相关请求。Google 限流时不换接口绕过。无 Python 时可用宿主批准的 Chrome Lighthouse 或 [PageSpeed Insights 网页版](https://pagespeed.web.dev/) 对公开页面检测，保留真实报告并标注环境。没有可验证的程序计算时只给参考结果。
+4. 出报告前核对每个页面。新模板缺少有效实测和执行记录时会提示补跑。记录与观测证据一并校验，勿手造日志。保留原始资料和 .private-tmp 在私有工作区。交付时用白话解释主要内容出现时间、跳动和阻塞，列明来源、受限原因与补测方式。对其余缺项也先尝试公开信息与宿主能力，只把确需后台或授权的数据留给客户。T05 优先找同网址现场数据，不用域名或网址组替代。
 
 ## 3. 人工核查工作表
 

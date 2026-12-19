@@ -277,7 +277,20 @@ def cli():
     sub=p.add_subparsers(dest="command",required=True)
     d=sub.add_parser("discover");d.add_argument("site");d.add_argument("output")
     c=sub.add_parser("capture");c.add_argument("scope");c.add_argument("evidence")
+    c.add_argument("--cli");c.add_argument("--chrome")
+    c.add_argument("--local-only",action="store_true",help="Never send page URLs to PageSpeed Insights")
     args=p.parse_args()
+    if args.command=="capture":
+        import audit_engine
+        audit_engine.configure(args.scope)
+    def collect(getter,mode):
+        if args.command=="discover":
+            discover(args.site,Path(args.output),getter,mode)
+            return
+        import performance
+        evidence=Path(args.evidence)
+        crawl(audit_engine.SCOPE,evidence,getter,mode)
+        performance.run(audit_engine.SCOPE,evidence,args.cli,args.chrome,args.local_only)
     if args.mode!="http":
         try:
             collector=BrowserCollector()
@@ -289,15 +302,13 @@ def cli():
             collector=None
         if collector:
             try:
-                if args.command=="discover":discover(args.site,Path(args.output),collector.get,"browser")
-                else:crawl(read(args.scope),Path(args.evidence),collector.get,"browser")
+                collect(collector.get,"browser")
             finally:
                 collector.__exit__()
             return
     def getter(url,allowed,_assets):
         return http_get(url,allowed)
-    if args.command=="discover":discover(args.site,Path(args.output),getter,"http")
-    else:crawl(read(args.scope),Path(args.evidence),getter,"http")
+    collect(getter,"http")
 
 
 if __name__=="__main__":

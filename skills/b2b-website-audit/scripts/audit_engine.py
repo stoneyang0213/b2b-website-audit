@@ -53,6 +53,8 @@ def configure(scope_path):
     PAGE_IDS = list(SCOPE["pages"])
     PRODUCT_IDS = list(SCOPE["product_fields"])
     PERF_PAGES = SCOPE["performance"]["pages"]
+    if not PERF_PAGES or len(set(PERF_PAGES))!=len(PERF_PAGES):
+        raise ValueError("Choose at least one performance page without duplicates")
     if "BH" not in PAGE_IDS or not PRODUCT_IDS or not set(PERF_PAGES) <= set(PAGE_IDS):
         raise ValueError("scope needs BH, applicable product sample/slots and valid performance pages")
     if len(PAGE_IDS) > 20 or len(PRODUCT_IDS) > 8 or len(PERF_PAGES) > 2:
@@ -240,6 +242,21 @@ def robots_observations(evidence):
     return outcomes
 
 
+def valid_lab(d, url, version):
+    cfg = d.get("configSettings", {})
+    throttle = cfg.get("throttling", {})
+    screen = cfg.get("screenEmulation", {})
+    doc = next((x for x in d.get("audits", {}).get("network-requests", {}).get("details", {}).get("items", [])
+                if x.get("url") == url), {})
+    return (doc.get("statusCode") == 200 and not d.get("runtimeError")
+            and d.get("requestedUrl") == d.get("finalDisplayedUrl") == url
+            and cfg.get("formFactor") == "mobile" and d.get("lighthouseVersion") == version
+            and cfg.get("throttlingMethod") == "simulate" and throttle.get("rttMs") == 150
+            and throttle.get("throughputKbps") == 1638.4 and throttle.get("cpuSlowdownMultiplier") == 4
+            and screen.get("width") == 412 and screen.get("height") == 823 and screen.get("mobile") is True
+            and not cfg.get("disableStorageReset", False))
+
+
 def performance_observations(evidence):
     rules = {"T02": ("largest-contentful-paint", 2500),
              "T03": ("cumulative-layout-shift", .1), "T04": ("total-blocking-time", 200)}
@@ -257,30 +274,18 @@ def performance_observations(evidence):
         group.sort(key=lambda pair: pair[0]["fetchTime"])
         for i, (d, path) in enumerate(group, 1):
             audits = d.get("audits", {})
-            cfg = d.get("configSettings", {})
-            throttle = cfg.get("throttling", {})
-            screen = cfg.get("screenEmulation", {})
             ua = d.get("environment", {}).get("hostUserAgent", d.get("userAgent", ""))
             version = re.search(r"(?:Headless)?Chrome/(\d+)", ua)
             browser_major = version.group(1) if version else "unknown"
-            doc = next((x for x in audits.get("network-requests", {}).get("details", {}).get("items", [])
-                        if x.get("url") == d.get("requestedUrl")), {})
-            valid = (doc.get("statusCode") == 200 and not d.get("runtimeError")
-                     and d.get("finalDisplayedUrl") == d.get("requestedUrl")
-                     and cfg.get("formFactor") == "mobile" and d.get("lighthouseVersion") == SCOPE["performance"]["lighthouse"]
-                     and cfg.get("throttlingMethod") == "simulate" and throttle.get("rttMs") == 150
-                     and throttle.get("throughputKbps") == 1638.4 and throttle.get("cpuSlowdownMultiplier") == 4
-                     and screen.get("width") == 412 and screen.get("height") == 823 and screen.get("mobile") is True
-                     and not cfg.get("disableStorageReset", False))
             unit = f"{code}|{i}"
-            if not valid:
+            if not valid_lab(d, SCOPE["pages"][code], SCOPE["performance"]["lighthouse"]):
                 for rule in rules:
                     checks[rule][unit] = result("unknown", "主文档或测试配置不满足冻结口径", [str(path.relative_to(evidence).as_posix())])
                 continue
             context = f"LH {d['lighthouseVersion']}|Chrome {browser_major}|mobile 412x823|RTT150|1638.4Kbps|CPU4|cold"
             for rule, (metric, cutoff) in rules.items():
                 value = audits.get(metric, {}).get("numericValue")
-                if isinstance(value, (float, int)):
+                if type(value) in (float, int) and math.isfinite(value) and value >= 0:
                     checks[rule][unit] = result("pass" if value <= cutoff else "fail",
                                                f"{value:.6g}，阈值 {cutoff:g}",
                                                [path.relative_to(evidence).as_posix()], value=value,
@@ -434,12 +439,36 @@ def validate_literal_evidence(evidence, checks, version=1):
                 raise ValueError(f"{rule_id}/{unit} literal value not found in both raw and visible text: {quote}")
 
 
+def attach_attempts(checks, evidence, required):
+    name = "performance-attempts.json"
+    path = Path(evidence)/name
+    if not required and not path.exists():
+        return
+    entries = read(path) if path.is_file() else {}
+    for code in PERF_PAGES:
+        rows = [checks[rid][f"{code}|{n}"] for rid in ("T02","T03","T04") for n in range(1,4)]
+        entry = entries.get(code, {})
+        complete = all(row["state"] in ("pass","fail") for row in rows)
+        if complete and not entry:
+            continue
+        if (entry.get("url") != SCOPE["pages"][code] or not entry.get("local") or not entry.get("psi")
+                or not entry.get("finished") or entry.get("runs") not in range(4)
+                or sum(row["state"] in ("pass","fail") for row in rows) != 3*entry["runs"]):
+            raise ValueError(f"{code}: run performance.py before scoring. Missing performance evidence or attempt log.")
+        for row in rows:
+            if name not in row["evidence"]:
+                row["evidence"].append(name)
+            if row["state"] == "unknown":
+                row["note"] = f'{entry["local"]}。PageSpeed Insights · {entry["psi"]}'
+
+
 def observe(evidence, review_path, run_id):
     evidence = Path(evidence)
     manual = read(review_path)
     if manual["signature"] != SIGNATURE:
         raise ValueError("review file does not match rubric/scope fingerprint")
     checks = automatic_checks(evidence)
+    attach_attempts(checks, evidence, manual.get("performance_required"))
     for rule in RULES.values():
         if rule["method"] != "review":
             continue
@@ -527,6 +556,9 @@ def score(data):
 def seal(data, evidence):
     """For host-tool observations verify and fingerprint local evidence before scoring."""
     evidence = Path(evidence).resolve()
+    if data.get("performance_required"):
+        data["checks"].update(performance_observations(evidence))
+        attach_attempts(data["checks"], evidence, True)
     score(data)
     validate_literal_evidence(evidence, data["checks"], data.get("review_version", 1))
     hashes = {}
@@ -631,7 +663,7 @@ def init_run(run_dir):
     batches = SCOPE.get("render", {}).get("batches", [["BR","BS"], PAGE_IDS, list(SCOPE.get("reference",{}))])
     for i, batch in enumerate(batches):
         write(ev / f"fixed-sample-{i}.json", {code: pages[code] for code in batch})
-    write(run_dir / "review.json", blank_review())
+    write(run_dir / "review.json", dict(blank_review(), performance_required=True))
     write(run_dir / "scope-signature.json", SIGNATURE)
     (run_dir / "scope.json").write_bytes(SCOPE_PATH.read_bytes())
     print(f"Created {run_dir}; capture these fixed URLs with capture.py or host tools.")
@@ -660,7 +692,7 @@ def cli():
             else:
                 checks[r["id"]] = {unit: result("unknown", "等待可复查检测证据")
                                    for unit in get_group(r["id"])}
-        write(args.output, {"signature":SIGNATURE,"run_id":args.run_id,"review_version":2,"evidence_sha256":{},"checks":checks})
+        write(args.output, {"signature":SIGNATURE,"run_id":args.run_id,"review_version":2,"performance_required":True,"evidence_sha256":{},"checks":checks})
     elif args.cmd == "init":
         init_run(args.run_dir)
     elif args.cmd == "observe":

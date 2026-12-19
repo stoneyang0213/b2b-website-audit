@@ -77,6 +77,38 @@ def business_section(path, target, repeat):
               '核查询盘质量需以企业实际接收记录为准。</p></section>')
 
 
+def performance_section(obs,evidence,scope):
+    log="performance-attempts.json"
+    attempts=engine.read(Path(evidence)/log) if log in obs["evidence_sha256"] else {}
+    rows=[];references=[];status=[]
+    for code in scope["performance"]["pages"]:
+        label=safe_link(code,scope["pages"][code])
+        item=attempts.get(code)
+        if item:
+            status.append((label,text(item["local"]),text(item["psi"])))
+            ref=item.get("reference")
+            if ref:
+                references.append((label,text(ref["time"]),text(ref["version"]),f'{ref["lcp_ms"]/1000:.3g}',
+                                   f'{ref["cls"]:.4g}',f'{ref["tbt_ms"]:.4g}'))
+        cells=[]
+        for key,divisor in [("T02",1000),("T03",1),("T04",1)]:
+            vals=[x["value"]/divisor for u,x in obs["checks"][key].items() if u.startswith(code+"|")
+                  and x["state"] in ("pass","fail") and isinstance(x.get("value"),(int,float))]
+            cells.append(f"{median(vals):.4g}" if len(vals)==3 else f"{len(vals)}/3 次有效")
+        rows.append((label,*cells))
+    html=('<h3>模拟手机打开网页</h3><p>Lighthouse 模拟手机首次打开页面。LCP 看主要内容多久出现，'
+          'CLS 看画面是否跳动，TBT 看加载时脚本造成的阻塞。按每次实测值评分，表中列出三次中位数。</p>'
+          +table(["页面","LCP 秒","CLS","TBT 毫秒"],rows))
+    if status:
+        html+='<h3>自动检测记录</h3>'+table(["页面","本地 Lighthouse","Google PageSpeed Insights"],status)
+    if references:
+        html+='<h3>PageSpeed Insights 移动端参考值</h3><p>Google 云端单次测量，独立展示。仅固定条件的本地实验计入本次评分和复测。</p>'
+        html+=table(["页面","测量时间","Lighthouse 版本","LCP 秒","CLS","TBT 毫秒"],references)
+    elif not any(r["state"] in ("pass","fail") for key in ("T02","T03","T04") for r in obs["checks"][key].values()):
+        html='<div class="box warn">暂无有效移动端实验数据。HTTPS 页面能打开，无法据此判断加载速度。</div>'+html
+    return html+'<p class="muted">真实访客体验另看 T05，需要同一网址的现场数据。</p>'
+
+
 def url_for(unit):
     code=unit.split("|")[0].split(":")[0]
     return engine.SCOPE["pages"].get(code) or engine.SCOPE.get("reference",{}).get(code)
@@ -178,16 +210,7 @@ def render(scope_path,obs_path,evidence,output,commentary_path=None,previous_pat
                 matrix.append((ident,f"{n_pass}/{len(fields)}",str(n_conflict),text(missing or "—")))
             extra="<h3>产品规格覆盖与冲突</h3>"+table(["产品样本","通过字段","已知冲突数","未满足字段"],matrix)
         elif dimension=="技术与性能":
-            metrics=[]
-            for code in scope["performance"]["pages"]:
-                vals=[]
-                for key,divisor in [("T02",1000),("T03",1),("T04",1)]:
-                    v=[x.get("value") for u,x in obs["checks"][key].items() if u.startswith(code+"|") and isinstance(x.get("value"),(int,float))]
-                    vals.append(f"{median(v)/divisor:.4g}" if len(v)==3 else "未完成三轮")
-                metrics.append((safe_link(code,scope["pages"][code]),*vals))
-            extra="<h3>移动端实验中位数</h3><p>实验指标按每次实测值评分，中位数用于汇总展示。</p>"+table(["页面","LCP 秒","CLS","TBT 毫秒"],metrics)
-            if not any(r["measured"] for r in d["rules"] if r["id"] != "T01"):
-                extra = '<div class="box warn">加载速度、布局稳定性、交互与真实用户体验均待测。HTTPS 访问结果仅说明页面可达性。</div>' + extra
+            extra=performance_section(obs,evidence,scope)
         sections.append(f'<section id="{slug}"><div class="heading-score"><div><div class="kicker">专项诊断 · 固定 V0.4 规则</div><h2>{text(dimension)}</h2></div><div><strong>{heading}</strong><span>{basis}</span></div></div>'+
                         f'<div class="strip"><span>设计权重 <b>{num(d["weight"])}%</b></span><span>实得 <b>{num(d["points"])}/{num(d["tested_weight"])}</b></span><span>未测权重 <b>{num(d["weight"]-d["tested_weight"]-d["na_weight"])}</b></span></div>'+
                         table(["规则 / 通过标准","通过/已测","实得/满分","已测权重","本轮判断"],rules,"rules")+extra+
